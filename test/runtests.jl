@@ -36,6 +36,7 @@ TEST_PATH = mktempdir()
 
     include("UtilitySpec.jl")
     include("StencilSpec.jl")
+    include("WaveFieldSpec.jl")
     include("DenudationSpec.jl")
     include("SedimentStackSpec.jl")
 

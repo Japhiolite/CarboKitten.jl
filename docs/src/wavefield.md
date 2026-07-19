@@ -92,7 +92,7 @@ module WaveField
 using Unitful
 using GeometryBasics
 
-export AiryWaveComponent, AiryWaveField, energy_flux, group_velocity
+export AiryWaveComponent, AiryWaveField, energy_flux, group_velocity, EnergyWindow, suitability
 
 # =============================================================================
 # Types
@@ -137,6 +137,39 @@ a replacement.
     breaker_index::Float64               = 0.78
     gravity::typeof(1.0u"m/s^2")         = 9.81u"m/s^2"
     density::typeof(1.0u"kg/m^3")        = 1025.0u"kg/m^3"
+end
+
+# =============================================================================
+# Facies energy windows
+# =============================================================================
+
+"""
+    EnergyWindow(; lo, opt_lo, opt_hi, hi)
+
+Trapezoidal suitability window over near-bed orbital velocity (agitation).
+Suitability is 0 at or below `lo`, ramps linearly to 1 at `opt_lo`, stays 1
+until `opt_hi`, ramps to 0 at `hi`, and is 0 at or above `hi`.
+"""
+@kwdef struct EnergyWindow
+    lo::typeof(1.0u"m/s")
+    opt_lo::typeof(1.0u"m/s")
+    opt_hi::typeof(1.0u"m/s")
+    hi::typeof(1.0u"m/s")
+end
+
+"""
+    suitability(window, agitation) -> Float64
+
+Evaluate an `EnergyWindow` at the given agitation. `window === nothing`
+means "no preference" and always returns 1.0.
+"""
+suitability(::Nothing, u) = 1.0
+
+function suitability(w::EnergyWindow, u)
+    (u <= w.lo || u >= w.hi) && return 0.0
+    u < w.opt_lo && return (u - w.lo) / (w.opt_lo - w.lo)
+    u > w.opt_hi && return (w.hi - u) / (w.hi - w.opt_hi)
+    return 1.0
 end
 
 # =============================================================================
@@ -363,6 +396,35 @@ input = ALCAP.Input(
 mkpath("data/output")
 run_model(Model{ALCAP}, input, "data/output/airy-wave-test.h5")
 println("\nModel run complete → data/output/airy-wave-test.h5")
+
+end
+```
+
+## Unit tests
+
+``` {.julia file=test/WaveFieldSpec.jl}
+module WaveFieldSpec
+
+using Test
+using Unitful
+using CarboKitten.WaveField: EnergyWindow, suitability
+
+@testset "WaveField/EnergyWindow" begin
+    w = EnergyWindow(lo=0.1u"m/s", opt_lo=0.2u"m/s", opt_hi=0.8u"m/s", hi=1.2u"m/s")
+    @test suitability(nothing, 0.5u"m/s") == 1.0
+    @test suitability(nothing, 99.0u"m/s") == 1.0
+    @test suitability(w, 0.05u"m/s") == 0.0
+    @test suitability(w, 0.1u"m/s") == 0.0     # boundary is outside
+    @test suitability(w, 0.15u"m/s") ≈ 0.5     # rising ramp midpoint
+    @test suitability(w, 0.5u"m/s") == 1.0     # plateau
+    @test suitability(w, 1.0u"m/s") ≈ 0.5     # falling ramp midpoint
+    @test suitability(w, 1.3u"m/s") == 0.0
+    # degenerate (step-shaped) window: lo == opt_lo, opt_hi == hi
+    s = EnergyWindow(lo=0.1u"m/s", opt_lo=0.1u"m/s", opt_hi=0.8u"m/s", hi=0.8u"m/s")
+    @test suitability(s, 0.09u"m/s") == 0.0
+    @test suitability(s, 0.5u"m/s") == 1.0
+    @test suitability(s, 0.81u"m/s") == 0.0
+end
 
 end
 ```

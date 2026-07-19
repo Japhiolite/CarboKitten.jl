@@ -4,7 +4,7 @@ module WaveField
 using Unitful
 using GeometryBasics
 
-export AiryWaveComponent, AiryWaveField, energy_flux, group_velocity
+export AiryWaveComponent, AiryWaveField, energy_flux, group_velocity, EnergyWindow, suitability
 
 # =============================================================================
 # Types
@@ -49,6 +49,39 @@ a replacement.
     breaker_index::Float64               = 0.78
     gravity::typeof(1.0u"m/s^2")         = 9.81u"m/s^2"
     density::typeof(1.0u"kg/m^3")        = 1025.0u"kg/m^3"
+end
+
+# =============================================================================
+# Facies energy windows
+# =============================================================================
+
+"""
+    EnergyWindow(; lo, opt_lo, opt_hi, hi)
+
+Trapezoidal suitability window over near-bed orbital velocity (agitation).
+Suitability is 0 at or below `lo`, ramps linearly to 1 at `opt_lo`, stays 1
+until `opt_hi`, ramps to 0 at `hi`, and is 0 at or above `hi`.
+"""
+@kwdef struct EnergyWindow
+    lo::typeof(1.0u"m/s")
+    opt_lo::typeof(1.0u"m/s")
+    opt_hi::typeof(1.0u"m/s")
+    hi::typeof(1.0u"m/s")
+end
+
+"""
+    suitability(window, agitation) -> Float64
+
+Evaluate an `EnergyWindow` at the given agitation. `window === nothing`
+means "no preference" and always returns 1.0.
+"""
+suitability(::Nothing, u) = 1.0
+
+function suitability(w::EnergyWindow, u)
+    (u <= w.lo || u >= w.hi) && return 0.0
+    u < w.opt_lo && return (u - w.lo) / (w.opt_lo - w.lo)
+    u > w.opt_hi && return (w.hi - u) / (w.hi - w.opt_hi)
+    return 1.0
 end
 
 # =============================================================================
