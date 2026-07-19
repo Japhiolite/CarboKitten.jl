@@ -3,7 +3,7 @@ module Components
 
 export Tag, TimeIntegration, Boxes, WaterDepth, FaciesBase, Production,
     CAProduction, CAFeedback, CellularAutomaton, H5Writer, ActiveLayer, SedimentBuffer,
-    ActiveLayerOnshore, Denudation, InitialSediment, Output, Diagnostics
+    ActiveLayerOnshore, Denudation, InitialSediment, Output, Diagnostics, WaveEnergy
 
 using ModuleMixins: @compose
 
@@ -14,6 +14,7 @@ include("Components/TimeIntegration.jl")
 include("Components/Boxes.jl")
 include("Components/WaterDepth.jl")
 include("Components/FaciesBase.jl")
+include("Components/WaveEnergy.jl")
 include("Components/Production.jl")
 include("Components/CellularAutomaton.jl")
 include("Components/CAProduction.jl")
