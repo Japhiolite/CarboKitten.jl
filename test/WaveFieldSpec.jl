@@ -21,7 +21,7 @@ using CarboKitten.WaveField: EnergyWindow, suitability
     @test suitability(s, 0.81u"m/s") == 0.0
 end
 
-using CarboKitten.WaveField: AiryWaveComponent, march_component, energy_flux_si
+using CarboKitten.WaveField: AiryWaveComponent, march_component, energy_flux_si, solve_dispersion, group_velocity_si
 
 @testset "WaveField/march conservation and shoaling" begin
     g, ρ = 9.81, 1025.0
@@ -45,7 +45,6 @@ using CarboKitten.WaveField: AiryWaveComponent, march_component, energy_flux_si
 
     # Shoaling on a 1-D ramp: H grows as group velocity falls,
     # H(i)/H0 == sqrt(cg(boundary)/cg(i)) while below breaking.
-    using CarboKitten.WaveField: solve_dispersion, group_velocity_si
     ω = 2π / 8.0
     hramp = repeat(range(50.0, 8.0; length=30), 1, 4)
     Fr, _, _ = march_component(comp, hramp, 150.0, 0.78, 0.0, g, ρ)
