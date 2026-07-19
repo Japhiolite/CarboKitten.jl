@@ -225,6 +225,116 @@ function _orbital_velocity(H::Float64, T::Float64, k::Float64, h::Float64, γ_b:
 end
 
 # =============================================================================
+# Energy-flux marching (propagating wave field, SI internals)
+# =============================================================================
+
+"Group velocity c·n from linear theory, SI floats."
+function group_velocity_si(ω::Float64, k::Float64, h::Float64)
+    k <= 0.0 && return 0.0
+    kh = k * h
+    return (ω / k) * 0.5 * (1.0 + 2kh / sinh(max(2kh, 1e-10)))
+end
+
+"Energy flux per unit crest length E = ρ g H² c_g / 8, SI floats."
+function energy_flux_si(H::Float64, ω::Float64, h::Float64, g::Float64, ρ::Float64)
+    h <= 0.0 && return 0.0
+    k = solve_dispersion(ω, h, g)
+    return ρ * g * H^2 * group_velocity_si(ω, k, h) / 8.0
+end
+
+"""
+    local_wave(f_in, h, ω, T, γ_b, a, dx, g, ρ) -> (f_out, u_b)
+
+Process one cell of the march: recover wave height from incoming flux
+(shoaling), apply depth-limited breaking as dissipation, bottom friction
+over one cell length, and return outgoing flux and near-bed orbital
+velocity amplitude. Subaerial cells (h ≤ 0) absorb everything.
+"""
+function local_wave(f_in::Float64, h::Float64, ω::Float64, T::Float64,
+                    γ_b::Float64, a::Float64, dx::Float64, g::Float64, ρ::Float64)
+    h <= 0.0 && return (0.0, 0.0)
+    k = solve_dispersion(ω, h, g)
+    cg = group_velocity_si(ω, k, h)
+    cg <= 0.0 && return (0.0, 0.0)
+    H = sqrt(max(8.0 * f_in / (ρ * g * cg), 0.0))     # shoaling
+    H_eff = min(H, γ_b * h)                            # breaking dissipation
+    f_out = (ρ * g * H_eff^2 * cg / 8.0) * exp(-2.0 * a * dx)  # friction
+    u_b = π * H_eff / (T * sinh(max(k * h, 1e-10)))
+    return (f_out, u_b)
+end
+
+"3-point lateral smoothing [d, 1-2d, d]; stands in for diffraction."
+function smooth_line!(F::AbstractVector{Float64}, d::Float64)
+    n = length(F)
+    n < 3 && return
+    prev = F[1]
+    for j in 2:n-1
+        cur = F[j]
+        F[j] = d * prev + (1.0 - 2.0d) * cur + d * F[j+1]
+        prev = cur
+    end
+end
+
+"""
+    march_component(comp, h, dx, γ_b, diffraction, g, ρ) -> (F, u_b, Fin)
+
+March one wave component's energy flux across the depth grid `h` [m].
+Returns outgoing flux `F` [W/m], near-bed orbital velocity `u_b` [m/s],
+and incoming flux `Fin` [W/m] (kept for the shear computation).
+"""
+function march_component(comp::AiryWaveComponent, h::Matrix{Float64}, dx::Float64,
+                         γ_b::Float64, diffraction::Float64, g::Float64, ρ::Float64)
+    cx, cy = cos(comp.direction), sin(comp.direction)
+    if abs(cy) > abs(cx)
+        # flip axes so the dominant travel direction is the first index;
+        # direction components swap under transposition
+        F, u_b, Fin = march_dominant_x(comp, permutedims(h), dx, cy, cx, γ_b, diffraction, g, ρ)
+        return permutedims(F), permutedims(u_b), permutedims(Fin)
+    end
+    return march_dominant_x(comp, h, dx, cx, cy, γ_b, diffraction, g, ρ)
+end
+
+function march_dominant_x(comp::AiryWaveComponent, h::Matrix{Float64}, dx::Float64,
+                          cx::Float64, cy::Float64,
+                          γ_b::Float64, diffraction::Float64, g::Float64, ρ::Float64)
+    T = ustrip(u"s", comp.period)
+    H₀ = ustrip(u"m", comp.amplitude)
+    a = ustrip(u"m^-1", comp.attenuation)
+    ω = 2π / T
+
+    (nx, ny) = size(h)
+    F = zeros(nx, ny)
+    Fin = zeros(nx, ny)
+    u_b = zeros(nx, ny)
+
+    wx = abs(cx) / (abs(cx) + abs(cy))
+    wy = 1.0 - wx
+    si = cx >= 0.0 ? 1 : -1
+    sj = cy >= 0.0 ? 1 : -1
+
+    boundary_flux(hd) = energy_flux_si(H₀, ω, hd, g, ρ)
+
+    for i in (si > 0 ? (1:nx) : (nx:-1:1))
+        for j in (sj > 0 ? (1:ny) : (ny:-1:1))
+            iu, ju = i - si, j - sj
+            Fx = 1 <= iu <= nx ? F[iu, j] : boundary_flux(h[i, j])
+            Fy = wy == 0.0 ? 0.0 :
+                 (1 <= ju <= ny ? F[i, ju] : boundary_flux(h[i, j]))
+            f_in = wx * Fx + wy * Fy
+            Fin[i, j] = f_in
+            F[i, j], u_b[i, j] = local_wave(f_in, h[i, j], ω, T, γ_b, a, dx, g, ρ)
+        end
+        # ponytail: smoothing runs along the second axis, which is only exactly
+        # cross-wave for axis-aligned travel; good enough as a diffraction
+        # stand-in, replace with a directional-spectrum solver if it matters.
+        if diffraction > 0.0
+            smooth_line!(view(F, i, :), diffraction)
+        end
+    end
+    return F, u_b, Fin
+end
+
+# =============================================================================
 # Velocity vector at a given depth (SI, no units)
 # =============================================================================
 
@@ -424,6 +534,42 @@ using CarboKitten.WaveField: EnergyWindow, suitability
     @test suitability(s, 0.09u"m/s") == 0.0
     @test suitability(s, 0.5u"m/s") == 1.0
     @test suitability(s, 0.81u"m/s") == 0.0
+end
+
+using CarboKitten.WaveField: AiryWaveComponent, march_component, energy_flux_si
+
+@testset "WaveField/march conservation and shoaling" begin
+    g, ρ = 9.81, 1025.0
+    comp = AiryWaveComponent(amplitude=1.5u"m", period=8.0u"s", direction=0.0)
+
+    # Conservation: uniform deep water, no attenuation, no breaking.
+    # H (hence F) must equal the boundary value everywhere, any direction.
+    h = fill(100.0, 20, 12)
+    F0 = energy_flux_si(1.5, 2π / 8.0, 100.0, g, ρ)
+    for θ in (0.0, π/2, π, -π/4)
+        c = AiryWaveComponent(amplitude=1.5u"m", period=8.0u"s", direction=θ)
+        F, u_b, _ = march_component(c, h, 150.0, 0.78, 0.0, g, ρ)
+        @test all(isapprox.(F, F0; rtol=1e-6))
+    end
+
+    # Subaerial absorption: a dry cell has zero flux and zero velocity.
+    h2 = fill(100.0, 20, 12); h2[10, 6] = 0.0
+    F, u_b, _ = march_component(comp, h2, 150.0, 0.78, 0.0, g, ρ)
+    @test F[10, 6] == 0.0
+    @test u_b[10, 6] == 0.0
+
+    # Shoaling on a 1-D ramp: H grows as group velocity falls,
+    # H(i)/H0 == sqrt(cg(boundary)/cg(i)) while below breaking.
+    using CarboKitten.WaveField: solve_dispersion, group_velocity_si
+    ω = 2π / 8.0
+    hramp = repeat(range(50.0, 8.0; length=30), 1, 4)
+    Fr, _, _ = march_component(comp, hramp, 150.0, 0.78, 0.0, g, ρ)
+    cg(h) = group_velocity_si(ω, solve_dispersion(ω, h, g), h)
+    H(F, h) = sqrt(8.0 * F / (ρ * g * cg(h)))
+    for i in (10, 20, 30)
+        expected = 1.5 * sqrt(cg(hramp[1, 1]) / cg(hramp[i, 1]))
+        @test H(Fr[i, 1], hramp[i, 1]) ≈ expected rtol = 1e-6
+    end
 end
 
 end
