@@ -571,5 +571,41 @@ using CarboKitten.WaveField: AiryWaveComponent, march_component, energy_flux_si,
     end
 end
 
+@testset "WaveField/march breaking, friction, sheltering" begin
+    g, ρ = 9.81, 1025.0
+    ω = 2π / 8.0
+    comp = AiryWaveComponent(amplitude=1.5u"m", period=8.0u"s", direction=0.0)
+
+    # Breaking: in uniformly 1 m of water, H_eff = 0.78 m everywhere.
+    h = fill(1.0, 10, 4)
+    F, u_b, _ = march_component(comp, h, 150.0, 0.78, 0.0, g, ρ)
+    cg1 = group_velocity_si(ω, solve_dispersion(ω, 1.0, g), 1.0)
+    @test all(isapprox.(F, ρ * g * 0.78^2 * cg1 / 8.0; rtol=1e-6))
+
+    # Friction: uniform depth, attenuation a; flux ratio between
+    # neighboring columns is exp(-2 a dx).
+    ca = AiryWaveComponent(amplitude=1.5u"m", period=8.0u"s", direction=0.0,
+                           attenuation=1e-4u"m^-1")
+    h2 = fill(50.0, 10, 4)
+    F2, _, _ = march_component(ca, h2, 150.0, 0.78, 0.0, g, ρ)
+    @test F2[5, 2] / F2[4, 2] ≈ exp(-2.0 * 1e-4 * 150.0) rtol = 1e-9
+
+    # Sheltering: an emergent barrier wall casts a zero-energy shadow
+    # when diffraction is off ...
+    h3 = fill(30.0, 30, 21)
+    h3[10, :] .= 0.0                       # full barrier
+    F3, _, _ = march_component(comp, h3, 150.0, 0.78, 0.0, g, ρ)
+    @test all(F3[11:end, :] .== 0.0)
+    @test all(F3[1:9, :] .> 0.0)
+
+    # ... and a partial barrier with diffraction > 0 lets energy bleed
+    # into the shadow: nonzero but well below the exposed value.
+    h4 = fill(30.0, 30, 21)
+    h4[10, 6:16] .= 0.0                    # barrier with open flanks
+    F4, _, _ = march_component(comp, h4, 150.0, 0.78, 0.1, g, ρ)
+    @test F4[20, 11] > 0.0
+    @test F4[20, 11] < 0.5 * F4[5, 11]
+end
+
 end
 ```
