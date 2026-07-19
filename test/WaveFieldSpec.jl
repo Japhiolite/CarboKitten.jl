@@ -1,3 +1,4 @@
+# ~/~ begin <<docs/src/wavefield.md#test/WaveFieldSpec.jl>>[init]
 module WaveFieldSpec
 
 using Test
@@ -22,6 +23,10 @@ using CarboKitten.WaveField: EnergyWindow, suitability
 end
 
 using CarboKitten.WaveField: AiryWaveComponent, march_component, energy_flux_si, solve_dispersion, group_velocity_si
+using GeometryBasics: Vec2
+using CarboKitten.WaveField: PropagatingWaveField, PropagatedField, propagate
+using CarboKitten: Box, Periodic
+using CarboKitten.Transport.Advection: advection_coef!
 
 @testset "WaveField/march conservation and shoaling" begin
     g, ρ = 9.81, 1025.0
@@ -92,4 +97,47 @@ end
     @test F4[20, 11] < 0.5 * F4[5, 11]
 end
 
+@testset "WaveField/propagate superposition" begin
+    box = Box{Periodic{2}}(grid_size=(20, 10), phys_scale=150.0u"m")
+    wd = fill(10.0u"m", 20, 10)
+
+    # Two identical opposing swells: agitation adds, velocity cancels.
+    wf = PropagatingWaveField(components=[
+            AiryWaveComponent(amplitude=1.0u"m", period=8.0u"s", direction=0.0),
+            AiryWaveComponent(amplitude=1.0u"m", period=8.0u"s", direction=Float64(π))],
+        diffraction=0.0)
+    f = propagate(box, wf, wd)
+    i = CartesianIndex(10, 5)
+    @test f.agitation[i] > 0.05u"m/s"
+    @test abs(f.velocity[i][1]) < 1e-6u"m/s"
+    @test abs(f.velocity[i][2]) < 1e-6u"m/s"
+
+    # Single swell: agitation equals |velocity|, energy positive.
+    wf1 = PropagatingWaveField(components=[
+        AiryWaveComponent(amplitude=1.0u"m", period=8.0u"s", direction=0.0)])
+    f1 = propagate(box, wf1, wd)
+    @test f1.agitation[i] ≈ abs(f1.velocity[i][1]) rtol = 1e-6
+    @test f1.energy[i] > 0.0u"W/m"
+    # Shear is finite and negative-x-ish (velocity decays with depth)
+    @test isfinite(ustrip(u"s^-1", f1.shear[i][1]))
 end
+
+@testset "Advection/wave_at dispatch" begin
+    box = Box{Periodic{2}}(grid_size=(8, 8), phys_scale=100.0u"m")
+    wd = [10.0u"m" + 0.1u"m" * i for i in 1:8, j in 1:8]
+    v = Vec2(0.1u"m/s", 0.05u"m/s")
+    s = Vec2(0.001u"s^-1", 0.0u"s^-1")
+    pf = PropagatedField(fill(v, 8, 8), fill(s, 8, 8))
+    closure = _ -> (v, s)
+
+    Rate = typeof(1.0u"m/Myr")
+    adv1 = Matrix{Vec2{Rate}}(undef, 8, 8); rct1 = Matrix{typeof(1.0u"1/Myr")}(undef, 8, 8)
+    adv2 = Matrix{Vec2{Rate}}(undef, 8, 8); rct2 = Matrix{typeof(1.0u"1/Myr")}(undef, 8, 8)
+    advection_coef!(box, 10.0u"m/yr", closure, wd, adv1, rct1)
+    advection_coef!(box, 10.0u"m/yr", pf, wd, adv2, rct2)
+    @test all(isapprox.(adv1, adv2))
+    @test all(isapprox.(rct1, rct2))
+end
+
+end
+# ~/~ end

@@ -92,7 +92,8 @@ module WaveField
 using Unitful
 using GeometryBasics
 
-export AiryWaveComponent, AiryWaveField, energy_flux, group_velocity, EnergyWindow, suitability
+export AiryWaveComponent, AiryWaveField, energy_flux, group_velocity, EnergyWindow, suitability,
+       PropagatingWaveField, PropagatedField, propagate
 
 # =============================================================================
 # Types
@@ -435,6 +436,89 @@ function energy_flux(wf::AiryWaveField, water_depth)
     return E * u"W/m"
 end
 
+# =============================================================================
+# Propagating wave field: PropagatingWaveField, PropagatedField, propagate
+# =============================================================================
+
+"""
+    PropagatingWaveField(; components, breaker_index=0.78, diffraction=0.05,
+                         gravity=9.81u"m/s^2", density=1025.0u"kg/m^3")
+
+A wave climate that is *propagated* across the grid by [`propagate`](@ref),
+as opposed to the pointwise [`AiryWaveField`](@ref). `diffraction ∈ [0, 0.5)`
+controls lateral smoothing of shadow zones (0 disables).
+"""
+@kwdef struct PropagatingWaveField
+    components::Vector{AiryWaveComponent} = AiryWaveComponent[]
+    breaker_index::Float64               = 0.78
+    diffraction::Float64                 = 0.05
+    gravity::typeof(1.0u"m/s^2")         = 9.81u"m/s^2"
+    density::typeof(1.0u"kg/m^3")        = 1025.0u"kg/m^3"
+end
+
+"""
+    PropagatedField(velocity, shear)
+
+Grid maps produced by [`propagate`](@ref), consumed by the transport solver
+in place of a pointwise `wave_velocity` closure.
+"""
+struct PropagatedField
+    velocity::Matrix{Vec2{typeof(1.0u"m/s")}}
+    shear::Matrix{Vec2{typeof(1.0u"s^-1")}}
+end
+
+"d(u_b)/dh at fixed incoming flux, by central differences (SI floats)."
+function shear_at(f_in::Float64, h::Float64, ω::Float64, T::Float64,
+                  γ_b::Float64, a::Float64, dx::Float64, g::Float64, ρ::Float64)
+    δ = max(abs(h) * 1e-4, 1e-4)
+    _, up = local_wave(f_in, h + δ, ω, T, γ_b, a, dx, g, ρ)
+    _, um = local_wave(f_in, max(0.0, h - δ), ω, T, γ_b, a, dx, g, ρ)
+    return (up - um) / (2δ)
+end
+
+"""
+    propagate(box, wf::PropagatingWaveField, water_depth) ->
+        (energy, velocity, shear, agitation)
+
+March every component of `wf` across the grid and superpose. `energy` is
+total flux [W/m]; `velocity`/`shear` are vector sums (transport advects
+along the net direction); `agitation` is the *scalar* sum of orbital
+velocity amplitudes — opposing swells agitate, they don't cancel.
+"""
+function propagate(box, wf::PropagatingWaveField, water_depth::AbstractMatrix)
+    g = ustrip(u"m/s^2", wf.gravity)
+    ρ = ustrip(u"kg/m^3", wf.density)
+    dx = ustrip(u"m", box.phys_scale)
+    h = Float64[max(ustrip(u"m", w), 0.0) for w in water_depth]
+
+    energy = zeros(size(h))
+    vx = zeros(size(h)); vy = zeros(size(h))
+    shx = zeros(size(h)); shy = zeros(size(h))
+    agitation = zeros(size(h))
+
+    for comp in wf.components
+        F, u_b, Fin = march_component(comp, h, dx, wf.breaker_index, wf.diffraction, g, ρ)
+        T = ustrip(u"s", comp.period)
+        a = ustrip(u"m^-1", comp.attenuation)
+        ω = 2π / T
+        dcx, dcy = cos(comp.direction), sin(comp.direction)
+        for i in eachindex(h)
+            energy[i] += F[i]
+            agitation[i] += u_b[i]
+            vx[i] += u_b[i] * dcx
+            vy[i] += u_b[i] * dcy
+            s = shear_at(Fin[i], h[i], ω, T, wf.breaker_index, a, dx, g, ρ)
+            shx[i] += s * dcx
+            shy[i] += s * dcy
+        end
+    end
+
+    return (energy = energy .* u"W/m",
+            velocity = [Vec2(vx[i] * u"m/s", vy[i] * u"m/s") for i in CartesianIndices(h)],
+            shear = [Vec2(shx[i] * u"s^-1", shy[i] * u"s^-1") for i in CartesianIndices(h)],
+            agitation = agitation .* u"m/s")
+end
+
 end
 ```
 
@@ -537,6 +621,10 @@ using CarboKitten.WaveField: EnergyWindow, suitability
 end
 
 using CarboKitten.WaveField: AiryWaveComponent, march_component, energy_flux_si, solve_dispersion, group_velocity_si
+using GeometryBasics: Vec2
+using CarboKitten.WaveField: PropagatingWaveField, PropagatedField, propagate
+using CarboKitten: Box, Periodic
+using CarboKitten.Transport.Advection: advection_coef!
 
 @testset "WaveField/march conservation and shoaling" begin
     g, ρ = 9.81, 1025.0
@@ -605,6 +693,48 @@ end
     F4, _, _ = march_component(comp, h4, 150.0, 0.78, 0.1, g, ρ)
     @test F4[20, 11] > 0.0
     @test F4[20, 11] < 0.5 * F4[5, 11]
+end
+
+@testset "WaveField/propagate superposition" begin
+    box = Box{Periodic{2}}(grid_size=(20, 10), phys_scale=150.0u"m")
+    wd = fill(10.0u"m", 20, 10)
+
+    # Two identical opposing swells: agitation adds, velocity cancels.
+    wf = PropagatingWaveField(components=[
+            AiryWaveComponent(amplitude=1.0u"m", period=8.0u"s", direction=0.0),
+            AiryWaveComponent(amplitude=1.0u"m", period=8.0u"s", direction=Float64(π))],
+        diffraction=0.0)
+    f = propagate(box, wf, wd)
+    i = CartesianIndex(10, 5)
+    @test f.agitation[i] > 0.05u"m/s"
+    @test abs(f.velocity[i][1]) < 1e-6u"m/s"
+    @test abs(f.velocity[i][2]) < 1e-6u"m/s"
+
+    # Single swell: agitation equals |velocity|, energy positive.
+    wf1 = PropagatingWaveField(components=[
+        AiryWaveComponent(amplitude=1.0u"m", period=8.0u"s", direction=0.0)])
+    f1 = propagate(box, wf1, wd)
+    @test f1.agitation[i] ≈ abs(f1.velocity[i][1]) rtol = 1e-6
+    @test f1.energy[i] > 0.0u"W/m"
+    # Shear is finite and negative-x-ish (velocity decays with depth)
+    @test isfinite(ustrip(u"s^-1", f1.shear[i][1]))
+end
+
+@testset "Advection/wave_at dispatch" begin
+    box = Box{Periodic{2}}(grid_size=(8, 8), phys_scale=100.0u"m")
+    wd = [10.0u"m" + 0.1u"m" * i for i in 1:8, j in 1:8]
+    v = Vec2(0.1u"m/s", 0.05u"m/s")
+    s = Vec2(0.001u"s^-1", 0.0u"s^-1")
+    pf = PropagatedField(fill(v, 8, 8), fill(s, 8, 8))
+    closure = _ -> (v, s)
+
+    Rate = typeof(1.0u"m/Myr")
+    adv1 = Matrix{Vec2{Rate}}(undef, 8, 8); rct1 = Matrix{typeof(1.0u"1/Myr")}(undef, 8, 8)
+    adv2 = Matrix{Vec2{Rate}}(undef, 8, 8); rct2 = Matrix{typeof(1.0u"1/Myr")}(undef, 8, 8)
+    advection_coef!(box, 10.0u"m/yr", closure, wd, adv1, rct1)
+    advection_coef!(box, 10.0u"m/yr", pf, wd, adv2, rct2)
+    @test all(isapprox.(adv1, adv2))
+    @test all(isapprox.(rct1, rct2))
 end
 
 end

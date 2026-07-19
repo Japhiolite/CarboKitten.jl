@@ -8,6 +8,17 @@ using ..DifferentialOperators: central_difference, upwind, laplacian
 using Unitful
 using GeometryBasics
 using LinearAlgebra: dot
+using ...WaveField: PropagatedField
+
+"""
+    wave_at(wave_velocity, i, w)
+
+Evaluate the wave forcing at cell `i`. Closures see only local depth
+`w[i]` (existing behavior); a [`PropagatedField`](@ref) looks up its
+precomputed maps.
+"""
+wave_at(wave_velocity, i, w) = wave_velocity(w[i])
+wave_at(pf::PropagatedField, i, w) = (pf.velocity[i], pf.shear[i])
 
 # ~/~ begin <<docs/src/algorithms/finite-difference-transport.md#advection-coef>>[init]
 function advection_coef!(box::Box{BT}, diffusivity, wave_velocity, w, adv, rct) where {BT}
@@ -15,7 +26,7 @@ function advection_coef!(box::Box{BT}, diffusivity, wave_velocity, w, adv, rct) 
     dx = box.phys_scale
     di = (CartesianIndex(1, 0), CartesianIndex(0, 1))
     for i = eachindex(IndexCartesian(), w)
-        v, s = wave_velocity(w[i])
+        v, s = wave_at(wave_velocity, i, w)
 
         wx1 = get_bounded(BT, w, i - di[1])
         wx2 = get_bounded(BT, w, i + di[1])
