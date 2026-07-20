@@ -16,7 +16,7 @@ function wave_input(climate)
         ca_interval = 1,
         # nearly-emergent ridge across x ∈ [1500, 2100] m; basin at -15 m
         initial_topography = (x, y) ->
-            (1500.0u"m" <= x <= 2100.0u"m") ? -1.0u"m" : -15.0u"m",
+            (1500.0u"m" <= x <= 2100.0u"m") ? 1.0u"m" : -15.0u"m",
         sea_level = t -> 0.0u"m",
         subsidence_rate = 0.0u"m/Myr",
         disintegration_rate = 50.0u"m/Myr",
