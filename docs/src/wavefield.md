@@ -459,12 +459,15 @@ end
 """
     PropagatedField(velocity, shear)
 
-Grid maps produced by [`propagate`](@ref), consumed by the transport solver
-in place of a pointwise `wave_velocity` closure.
+Transport-ready drift maps consumed by the advection solver in place of a
+pointwise `wave_velocity` closure. Unlike the raw m/s orbital field returned
+by [`propagate`](@ref), `velocity` (m/Myr) and `shear` (1/Myr) are already
+rescaled to geological transport units — see `effective_wave_velocity` in the
+`ActiveLayer` component, which builds this from a facies' `wave_drift`.
 """
 struct PropagatedField
-    velocity::Matrix{Vec2{typeof(1.0u"m/s")}}
-    shear::Matrix{Vec2{typeof(1.0u"s^-1")}}
+    velocity::Matrix{Vec2{typeof(1.0u"m/Myr")}}
+    shear::Matrix{Vec2{typeof(1.0u"Myr^-1")}}
 end
 
 "d(u_b)/dh at fixed incoming flux, by central differences (SI floats)."
@@ -723,8 +726,8 @@ end
 @testset "Advection/wave_at dispatch" begin
     box = Box{Periodic{2}}(grid_size=(8, 8), phys_scale=100.0u"m")
     wd = [10.0u"m" + 0.1u"m" * i for i in 1:8, j in 1:8]
-    v = Vec2(0.1u"m/s", 0.05u"m/s")
-    s = Vec2(0.001u"s^-1", 0.0u"s^-1")
+    v = Vec2(0.1u"m/Myr", 0.05u"m/Myr")
+    s = Vec2(0.001u"Myr^-1", 0.0u"Myr^-1")
     pf = PropagatedField(fill(v, 8, 8), fill(s, 8, 8))
     closure = _ -> (v, s)
 

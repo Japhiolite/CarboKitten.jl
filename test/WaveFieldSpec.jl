@@ -125,8 +125,8 @@ end
 @testset "Advection/wave_at dispatch" begin
     box = Box{Periodic{2}}(grid_size=(8, 8), phys_scale=100.0u"m")
     wd = [10.0u"m" + 0.1u"m" * i for i in 1:8, j in 1:8]
-    v = Vec2(0.1u"m/s", 0.05u"m/s")
-    s = Vec2(0.001u"s^-1", 0.0u"s^-1")
+    v = Vec2(0.1u"m/Myr", 0.05u"m/Myr")
+    s = Vec2(0.001u"Myr^-1", 0.0u"Myr^-1")
     pf = PropagatedField(fill(v, 8, 8), fill(s, 8, 8))
     closure = _ -> (v, s)
 

@@ -16,6 +16,7 @@ const default_wave_velocity = _ -> (Vec2(0.0u"m/Myr", 0.0u"m/Myr"), Vec2(0.0u"1/
 @kwdef struct Facies <: AbstractFacies
     transport_coefficient::typeof(1.0u"m/yr") = 0.0u"m/Myr"
     wave_velocity = default_wave_velocity
+    wave_drift::typeof(1.0u"m/yr") = 0.0u"m/Myr"
 end
 
 @kwdef mutable struct State <: AbstractState
@@ -58,19 +59,31 @@ has_wave_climate(input) =
 """
     effective_wave_velocity(input, state, f)
 
-The wave forcing the transport solver should use for facies `f`.
-Currently returns the facies' own `wave_velocity` closure regardless of
-whether a `wave_climate` is configured, because wave orbital velocity
-(m/s from Airy theory) is not directly usable as a geological
-sediment-transport velocity (m/Myr); a drift-velocity parameterisation
-(e.g. CERC formula) is needed to bridge the two scales.
-Wave-energy effects on sediment already enter through `production_modulator`.
+The wave forcing the transport solver uses for facies `f`.
+
+Without a `wave_climate`, returns the facies' own `wave_velocity` closure
+(unchanged legacy behaviour). With a `wave_climate` and a non-zero
+`wave_drift`, returns a [`PropagatedField`](@ref) built from the propagated
+orbital field cached in `state`: the field's *direction and relative
+intensity* are preserved but rescaled so the peak drift speed equals
+`f.wave_drift`. This bridges the ~10^13 gap between Airy orbital velocity
+(m/s) and the geological transport ODE (m/Myr) — raw m/s velocities blow up
+the adaptive Courant step and produce NaN. Facies with `wave_drift == 0`
+are not advected by the wave field (production is still modulated via
+`production_modulator`).
 """
 function effective_wave_velocity(input, state, f)
-    # ponytail: routing transport through the propagated wave field requires
-    # a physical scaling model for wave-driven drift; use facies closure for
-    # now. Enable when a drift-velocity parameterisation is added to WaveEnergy.
-    return f.wave_velocity
+    has_wave_climate(input) || return f.wave_velocity
+    iszero(f.wave_drift) && return default_wave_velocity
+    vfield = state.wave_velocity_field
+    vfield === nothing && return default_wave_velocity
+    # Reference: peak orbital speed in the field, so peak drift == wave_drift.
+    u_ref = maximum(sqrt(v[1]^2 + v[2]^2) for v in vfield)
+    iszero(u_ref) && return default_wave_velocity
+    scale = f.wave_drift / u_ref   # (m/Myr)/(m/s); applied to velocity AND shear
+    velocity = [Vec2(scale * v[1], scale * v[2]) for v in vfield]
+    shear = [Vec2(scale * s[1], scale * s[2]) for s in state.wave_shear_field]
+    return PropagatedField(velocity, shear)
 end
 
 function adaptive_transporter(input)
