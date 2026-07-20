@@ -781,12 +781,15 @@ export disintegrator, transporter, lithification_factor
 using ..Common
 using CarboKitten.Transport.Advection: transport, advection_coef!, transport_dC!, max_dt
 using CarboKitten.Transport.Solvers: runge_kutta_4, forward_euler
+using CarboKitten.WaveField: PropagatedField
 using Unitful
 using GeometryBasics
 
+const default_wave_velocity = _ -> (Vec2(0.0u"m/Myr", 0.0u"m/Myr"), Vec2(0.0u"1/Myr", 0.0u"1/Myr"))
+
 @kwdef struct Facies <: AbstractFacies
     transport_coefficient::typeof(1.0u"m/yr") = 0.0u"m/Myr"
-    wave_velocity = _ -> (Vec2(0.0u"m/Myr", 0.0u"m/Myr"), Vec2(0.0u"1/Myr", 0.0u"1/Myr"))
+    wave_velocity = default_wave_velocity
 end
 
 @kwdef mutable struct State <: AbstractState
@@ -821,6 +824,29 @@ function lithification_factor(input::AbstractInput)
     end
 end
 
+# ponytail: hasproperty-based feature probe instead of a trait; fine while
+# WaveEnergy is the only optional cross-component coupling.
+has_wave_climate(input) =
+    hasproperty(input, :wave_climate) && input.wave_climate !== nothing
+
+"""
+    effective_wave_velocity(input, state, f)
+
+The wave forcing the transport solver should use for facies `f`.
+Currently returns the facies' own `wave_velocity` closure regardless of
+whether a `wave_climate` is configured, because wave orbital velocity
+(m/s from Airy theory) is not directly usable as a geological
+sediment-transport velocity (m/Myr); a drift-velocity parameterisation
+(e.g. CERC formula) is needed to bridge the two scales.
+Wave-energy effects on sediment already enter through `production_modulator`.
+"""
+function effective_wave_velocity(input, state, f)
+    # ponytail: routing transport through the propagated wave field requires
+    # a physical scaling model for wave-driven drift; use facies closure for
+    # now. Enable when a drift-velocity parameterisation is added to WaveEnergy.
+    return f.wave_velocity
+end
+
 function adaptive_transporter(input)
     solver = transport_solver(input.transport_solver, input.box)
 
@@ -840,7 +866,8 @@ function adaptive_transporter(input)
 
         C = state.active_layer
         for (i, f) in pairs(fs)
-            advection_coef!(box, f.transport_coefficient, f.wave_velocity, wd, adv, rct)
+            advection_coef!(box, f.transport_coefficient,
+                effective_wave_velocity(input, state, f), wd, adv, rct)
             m = max_dt(adv, box.phys_scale, cm)
             steps = ceil(Int, Δt / m)
 
@@ -907,6 +934,17 @@ Prepares the transportation step. Returns a function `f(state::State, active_lay
 transporting the active layer, returning a transported `Amount` of sediment.
 """
 function transporter(input)
+    if has_wave_climate(input)
+        input.transport_substeps == :adaptive || error(
+            "wave_climate requires transport_substeps = :adaptive " *
+            "(got $(input.transport_substeps)): the fixed-substep stencil " *
+            "path cannot evaluate a propagated wave field")
+        for (i, f) in pairs(input.facies)
+            f.wave_velocity === default_wave_velocity ||
+                @warn "facies $i: wave_velocity closure is superseded by input.wave_climate"
+        end
+    end
+
     if input.transport_substeps == :adaptive
         return adaptive_transporter(input)
     end

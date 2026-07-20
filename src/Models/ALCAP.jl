@@ -1,11 +1,12 @@
 # ~/~ begin <<docs/src/models/alcap.md#src/Models/ALCAP.jl>>[init]
 @compose module ALCAP
-@mixin Tag, Output, CAProduction, CAFeedback, ActiveLayer, InitialSediment, Diagnostics
+@mixin Tag, Output, CAProduction, CAFeedback, ActiveLayer, InitialSediment, Diagnostics, WaveEnergy
 
 using ..Common
 using ..CAProduction: production
 using ..TimeIntegration
 using ..WaterDepth: water_depth
+using ..WaveEnergy
 using ...Output: Frame
 using ModuleMixins: @for_each
 
@@ -55,6 +56,8 @@ function step!(input::Input)
     debug = input.diagnostics
     push! = push_sediment(input)
     pop! = pop_sediment(input)
+    update_waves! = WaveEnergy.update_wave_field!(input)
+    modulate! = WaveEnergy.production_modulator(input)
 
     function (state::State)
         if debug
@@ -66,9 +69,11 @@ function step!(input::Input)
             step_ca!(state)
         end
 
+        update_waves!(state)
         wd = local_water_depth(state)
         p = produce(state, wd)
-        kill_unproductivity!(state.ca, p)
+        modulate!(state, p)             # wave-energy suitability, before the
+        kill_unproductivity!(state.ca, p)   # CA feedback sees production
         d = disintegrate!(state)
 
         state.active_layer .+= p
