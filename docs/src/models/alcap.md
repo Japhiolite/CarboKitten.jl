@@ -119,6 +119,23 @@ save("docs/src/_fig/alcaps-alternative.png", summary_plot("data/output/alcap-exa
 </details>
 ```
 
+## Optional wave-energy coupling
+
+ALCAP optionally couples to a propagating wave-energy field (see
+[the wave field page](../wavefield.md)). Three inputs, all inert by default,
+switch it on:
+
+- `wave_climate::Union{Nothing, PropagatingWaveField}` (default `nothing`) —
+  the swell climate marched across the grid; `nothing` reproduces the
+  wave-free model exactly.
+- `wave_interval::Int` (default `1`) — recompute the wave field every `N`
+  steps; bathymetry changes slowly relative to wave scales, so a larger `N`
+  trades freshness for speed on big grids.
+- per-facies `energy_window::Union{Nothing, EnergyWindow}` — a trapezoid over
+  near-bed agitation that scales production (giving windward–leeward facies
+  zonation), and per-facies `wave_drift` (m/yr) that turns the propagated
+  field into a sediment drift velocity for transport.
+
 ## Modular Implementation
 
 ```component-dag

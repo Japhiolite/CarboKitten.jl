@@ -84,6 +84,64 @@ The `AiryWaveField` is a drop-in replacement for the lambda-based `wave_velocity
 
 The `Facies.wave_velocity` field accepts any callable with signature `water_depth -> (Vec2{velocity}, Vec2{shear})`. The existing lambda-based closures and `v_const` helpers satisfy this interface. `AiryWaveField` is simply a new callable that also satisfies it. No existing code changes, no dispatch ambiguity, no type constraints broken.
 
+## Propagating wave field
+
+The pointwise `AiryWaveField` maps *local* water depth to a near-bed orbital
+velocity, so a cell in the lee of a reef receives exactly the wave energy its
+own depth implies — a sheltered back-reef lagoon and an exposed fore-reef at
+equal depth come out identical. Carbonate factories are energy-zoned, not
+merely depth-zoned: reef framework wants persistent agitation, ooid shoals
+want moderate energy, lagoonal mud wants shelter. To let that zonation
+*emerge* from bathymetry, `PropagatingWaveField` marches wave energy across the
+grid instead of evaluating it pointwise.
+
+`propagate(box, wf, water_depth)` sweeps the grid once per component in the
+propagation direction. Each cell draws its incoming energy flux from an
+upwind-weighted blend of its two up-wave neighbours; cells on the up-wave edge
+receive the deep-water boundary flux `⅛ρg H₀² c_g`. Shoaling is implicit in
+the flux form — local wave height is recovered as `H = √(8F / ρg c_g)`, growing
+as the group velocity `c_g` drops into shallow water. Breaking enters as
+*dissipation*: where `H` would exceed `γ_b·h` (McCowan, `breaker_index` ≈ 0.78)
+the surplus flux is stripped from the march, so a reef crest depletes the
+energy reaching the lagoon behind it — this is the sheltering mechanism. Bottom
+friction attenuates flux per cell through the component's `attenuation`, and
+the `diffraction` knob laterally smooths each cross-wave line so shadow zones
+fill in progressively down-wave (`0` disables).
+
+Components superpose by physical quantity: fluxes add into `energy`;
+orbital-velocity *vectors* add into `velocity` (transport advects along the net
+direction); scalar amplitudes add into `agitation` — two opposing swells
+agitate the bed rather than cancel, and `agitation` is the metric facies
+suitability sees.
+
+The propagated field couples into the model in two per-facies ways, both inert
+by default:
+
+- **Production / facies survival** via an `EnergyWindow`: a trapezoid over
+  local `agitation` that scales a facies' production. Together with the
+  existing production feedback, a reef window survives only on agitated
+  margins and a mud window only in shelter — with no change to the CA rules.
+- **Transport** via a per-facies `wave_drift` (m/yr, like
+  `transport_coefficient`). The propagated orbital field (m/s) is far too large
+  for the geological transport solver (m/Myr), so `wave_drift` rescales the
+  field's direction and relative intensity to a drift velocity whose peak
+  equals `wave_drift`. Facies with `wave_drift = 0` are transported by
+  diffusion alone.
+
+    using CarboKitten.WaveField: PropagatingWaveField, AiryWaveComponent, EnergyWindow
+
+    climate = PropagatingWaveField(components=[
+        AiryWaveComponent(amplitude=2.0u"m", period=8.0u"s", direction=0.0)])
+
+    facies = ALCAP.Facies(
+        # ... production, CA ranges ...
+        energy_window = EnergyWindow(
+            lo=0.05u"m/s", opt_lo=0.2u"m/s", opt_hi=3.0u"m/s", hi=4.0u"m/s"),
+        wave_drift = 0.2u"m/yr")
+
+Setting `wave_climate = nothing` (the default) reproduces the pointwise
+behaviour exactly.
+
 ## Implementation
 
 ``` {.julia file=src/WaveField.jl}
@@ -741,4 +799,67 @@ end
 end
 
 end
+```
+
+## Windward–leeward validation example
+
+An idealized conical island under a single westerly swell, with three facies
+whose energy windows range from agitation-loving reef through intermediate
+grainstone to shelter-loving mud. Expected result: a windward reef rim,
+flanking grainstone, and mud collecting in the lee. Run with
+`julia --project=workenv examples/wavefield/windward-leeward.jl`, then
+visualize the `.h5` with `summary_plot` if GLMakie is available.
+
+``` {.julia .task file=examples/wavefield/windward-leeward.jl}
+module WindwardLeeward
+
+using Unitful
+using CarboKitten
+using CarboKitten.WaveField: PropagatingWaveField, AiryWaveComponent, EnergyWindow
+
+const CLIMATE = PropagatingWaveField(components=[
+    AiryWaveComponent(amplitude=2.0u"m", period=8.0u"s", direction=0.0)])
+
+# conical island: peak ≈ -5 m in the middle of a -60 m basin
+initial_topography(x, y) = begin
+    r = sqrt((x - 3750.0u"m")^2 + (y - 1875.0u"m")^2)
+    -60.0u"m" + 55.0u"m" * exp(-(r / 1200.0u"m")^2)
+end
+
+windows = [
+    EnergyWindow(lo=0.05u"m/s", opt_lo=0.2u"m/s", opt_hi=3.0u"m/s", hi=4.0u"m/s"),  # reef
+    EnergyWindow(lo=0.02u"m/s", opt_lo=0.1u"m/s", opt_hi=1.0u"m/s", hi=1.5u"m/s"),  # grainstone
+    EnergyWindow(lo=0.0u"m/s", opt_lo=0.0u"m/s", opt_hi=0.05u"m/s", hi=0.12u"m/s")] # mud
+
+const INPUT = ALCAP.Input(
+    tag = "windward-leeward",
+    box = Box{Coast}(grid_size=(50, 25), phys_scale=150.0u"m"),
+    time = TimeProperties(Δt=200.0u"yr", steps=2000),
+    output = Dict(:full => OutputSpec(slice=(:, :), write_interval=20)),
+    ca_interval = 1,
+    initial_topography = initial_topography,
+    sea_level = t -> 0.0u"m",
+    subsidence_rate = 50.0u"m/Myr",
+    disintegration_rate = 50.0u"m/Myr",
+    insolation = 400.0u"W/m^2",
+    sediment_buffer_size = 50,
+    depositional_resolution = 0.5u"m",
+    wave_climate = CLIMATE,
+    facies = [ALCAP.Facies(
+        viability_range = (4, 10),
+        activation_range = (6, 10),
+        production = ALCAP.Example.FACIES[i].production,
+        energy_window = windows[i])
+        for i in 1:3])
+
+function main()
+    mkpath("data/output")
+    run_model(Model{ALCAP}, INPUT, "data/output/windward-leeward.h5")
+    @info "written data/output/windward-leeward.h5 — visualize with " *
+          "`using GLMakie, CarboKitten.Visualization; summary_plot(\"data/output/windward-leeward.h5\")`"
+end
+
+end
+
+WindwardLeeward.main()
 ```
